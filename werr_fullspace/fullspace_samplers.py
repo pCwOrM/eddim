@@ -50,6 +50,12 @@ def _grad_mag_2d(x: torch.Tensor) -> torch.Tensor:
     return torch.sqrt(gy * gy + gx * gx + 1e-8)
 
 
+def _blur_5x5(x: torch.Tensor) -> torch.Tensor:
+    """5x5 local neighborhood average capturing medium-range structural drift (`0 B` weights)."""
+    xp = F.pad(x, (2, 2, 2, 2), mode="reflect")
+    return F.avg_pool2d(xp, kernel_size=5, stride=1)
+
+
 def _highpass_3x3(x: torch.Tensor) -> torch.Tensor:
     """3x3 local mean residual `x - mean_3x3(x)` preserving fine spatial texture."""
     xp = F.pad(x, (1, 1, 1, 1), mode="reflect")
@@ -175,6 +181,8 @@ def extract_fullspace_feature_bank(
     x0_p6 = _p6_rms_norm(x0_flow)
     x0_lap = _laplacian_2d(x0_flow)
     x0_hp = _highpass_3x3(x0_flow)
+    x0_blur5 = _blur_5x5(x0_flow)
+    x0_grad = _grad_mag_2d(x0_flow)
     v_lap = _laplacian_2d(v)
     bilin_zv = torch.clamp(z * v, -12.0, 12.0)
     gated_xv = x0_flow * torch.tanh(v)
@@ -188,6 +196,8 @@ def extract_fullspace_feature_bank(
         x0_p6,
         x0_lap,
         x0_hp,
+        x0_blur5,
+        x0_grad,
         v_lap,
         bilin_zv,
         gated_xv,
@@ -322,10 +332,12 @@ class FittedStepCorrector:
     step_gain: float = 1.0         # Calibrated residual strength in [0, 1.25]
     oed_var_lock: float = 0.0      # [OED] Per-channel spatial variance preservation weight in [0, 1]
     target_ch_std: Optional[torch.Tensor] = None  # (C,) target spatial std from clean 4-step latents
+    target_hp_std: Optional[torch.Tensor] = None  # (C,) target 3x3 high-pass detail std from 4-step latents
 
     @property
     def weight_bytes_fp32(self) -> int:
         extra = int(self.target_ch_std.numel() * 4) if self.target_ch_std is not None else 0
+        extra += int(self.target_hp_std.numel() * 4) if self.target_hp_std is not None else 0
         return int((self.W_eff.numel() + self.b_eff.numel()) * 4 + extra)
 
     def predict_x0(
@@ -339,6 +351,8 @@ class FittedStepCorrector:
     ) -> torch.Tensor:
         dev = z_t.device
         x0_flow = z_t.float() - float(sigma) * v_pred.float()
+        if abs(float(self.step_gain)) < 1e-9 and abs(float(self.oed_var_lock)) < 1e-9:
+            return x0_flow
         phi = extract_fullspace_feature_bank(
             z_t, v_pred, sigma, v_prev=v_prev, x0_prev=x0_prev, include_fns_oed=include_fns_oed
         )
@@ -347,20 +361,30 @@ class FittedStepCorrector:
         delta = torch.einsum("bdhw,dc->bchw", phi, W) + b
         x0_corr = x0_flow + float(self.step_gain) * delta
 
-        # [OED] Spatial energy / variance-preserving restoration (prevents MSE-regression blur -> improves FID!)
+        # [OED] Two-band spatial dispersion & high-pass texture lock (eliminates MSE blur -> lowers FID!)
         if self.oed_var_lock > 0.0:
+            # Band 1: Preserve 3x3 high-frequency texture RMS against clean 4-step target or x0_flow
+            hp_cur = _highpass_3x3(x0_corr)
+            low_cur = x0_corr - hp_cur
+            cur_hp_rms = torch.sqrt(torch.mean(hp_cur * hp_cur, dim=(2, 3), keepdim=True) + 1e-6)
+            if self.target_hp_std is not None:
+                ref_hp_rms = self.target_hp_std.to(dev).view(1, -1, 1, 1)
+            else:
+                hp_f = _highpass_3x3(x0_flow)
+                ref_hp_rms = torch.sqrt(torch.mean(hp_f * hp_f, dim=(2, 3), keepdim=True) + 1e-6)
+            hp_ratio = torch.clamp(ref_hp_rms / cur_hp_rms, 1.0, 1.45)
+            x0_corr = low_cur + hp_cur * (1.0 + float(self.oed_var_lock) * (hp_ratio - 1.0))
+
+            # Band 2: Preserve global per-channel spatial std
             mu = x0_corr.mean(dim=(2, 3), keepdim=True)
             cur_std = torch.sqrt(torch.mean((x0_corr - mu) ** 2, dim=(2, 3), keepdim=True) + 1e-6)
             if self.target_ch_std is not None:
                 ref_std = self.target_ch_std.to(dev).view(1, -1, 1, 1)
             else:
-                # Match flow-anchor's own spatial dispersion so correction never shrinks detail variance!
                 mu_f = x0_flow.mean(dim=(2, 3), keepdim=True)
                 ref_std = torch.sqrt(torch.mean((x0_flow - mu_f) ** 2, dim=(2, 3), keepdim=True) + 1e-6)
-            # Only restore if variance shrank (never amplify noise!)
-            ratio = torch.clamp(ref_std / cur_std, 1.0, 1.35)
-            blend_ratio = 1.0 + float(self.oed_var_lock) * (ratio - 1.0)
-            x0_corr = mu + (x0_corr - mu) * blend_ratio
+            ratio = torch.clamp(ref_std / cur_std, 1.0, 1.25)
+            x0_corr = mu + (x0_corr - mu) * (1.0 + 0.5 * float(self.oed_var_lock) * (ratio - 1.0))
 
         return x0_corr
 
@@ -372,6 +396,7 @@ class FittedStepCorrector:
             "step_gain": self.step_gain,
             "oed_var_lock": self.oed_var_lock,
             "target_ch_std": self.target_ch_std.cpu() if self.target_ch_std is not None else None,
+            "target_hp_std": self.target_hp_std.cpu() if self.target_hp_std is not None else None,
         }
 
 
@@ -516,10 +541,11 @@ def ab2_analytic_x0(
     x0_flow = z_t.float() - float(sigma) * v_pred.float()
     if v_prev is None or sigma_prev is None or abs(sigma_prev - sigma) < 1e-6:
         return x0_flow
-    # Linear extrapolation of v(t) over [sigma, 0]: avg velocity = v_t + 0.5 * (sigma / (sigma_prev - sigma)) * (v_t - v_prev)
+    # Linear extrapolation of v(t) over [sigma, 0]:
+    # As t decreases from sigma_prev to sigma, dv/dt = -(v_t - v_prev) / (sigma_prev - sigma),
+    # so v(sigma/2) = v_t + (dv/dt)*(-sigma/2) = v_t + 0.5 * (sigma / (sigma_prev - sigma)) * (v_t - v_prev).
     dv = v_pred.float() - v_prev.float()
     c = 0.5 * float(sigma) / max(float(sigma_prev - sigma), 1e-4)
-    # Clamp extrapolation factor for stability at large steps
     c = min(c, 0.5)
-    v_ab2 = v_pred.float() - c * dv
+    v_ab2 = v_pred.float() + c * dv
     return z_t.float() - float(sigma) * v_ab2

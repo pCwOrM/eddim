@@ -43,6 +43,7 @@ def test_torch_fullspace_pipeline() -> None:
 
     from werr_fullspace.fullspace_samplers import (
         StreamingRidgeResidualStep,
+        ab2_analytic_x0,
         calibrate_track3_24b_sampler,
         extract_fullspace_feature_bank,
         q16_escape_quad_torch,
@@ -52,6 +53,18 @@ def test_torch_fullspace_pipeline() -> None:
     # 1. Exact Lean 4 Q16.16 parity check
     esc, in_u = q16_escape_quad_torch(torch.tensor([65536, 0]), torch.tensor([65536, 16384]))
     assert esc.tolist() == [2, 9] and in_u.tolist() == [True, False]
+
+    # 1b. Exact 2nd-order Adams-Bashforth quadratic ODE integration check (0 error on z(t) = x0 + t*e + 0.5*t^2*a)
+    torch.manual_seed(42)
+    qx0 = torch.randn(2, 16, 8, 8)
+    qe = torch.randn(2, 16, 8, 8)
+    qa = torch.randn(2, 16, 8, 8)
+    qv0 = qe + 1.0 * qa          # sigma_prev = 1.0
+    qz1 = qx0 + 0.5 * qe + 0.125 * qa
+    qv1 = qe + 0.5 * qa          # sigma = 0.5
+    qx0_ab2 = ab2_analytic_x0(qz1, qv1, sigma=0.5, v_prev=qv0, sigma_prev=1.0)
+    ab2_err = float(torch.max(torch.abs(qx0_ab2 - qx0)).item())
+    assert ab2_err < 1e-5, f"AB2 quadratic integration error too high: {ab2_err}"
 
     # 2. Full-space 65,536-dim (16, 64, 64) feature bank & StreamingRidge on curved-flow ODE
     torch.manual_seed(20261231)
@@ -66,8 +79,8 @@ def test_torch_fullspace_pipeline() -> None:
 
     phi_t1 = extract_fullspace_feature_bank(z1, v1, 0.5, v_prev=v0, x0_prev=z0 - v0, include_fns_oed=False)
     phi_t2 = extract_fullspace_feature_bank(z1, v1, 0.5, v_prev=v0, x0_prev=z0 - v0, include_fns_oed=True)
-    assert phi_t1.shape == (B, 13 * C, H, W)
-    assert phi_t2.shape == (B, 17 * C, H, W)
+    assert phi_t1.shape == (B, 15 * C, H, W)
+    assert phi_t2.shape == (B, 19 * C, H, W)
     assert torch.isfinite(phi_t2).all()
 
     x0_flow = z1 - 0.5 * v1
