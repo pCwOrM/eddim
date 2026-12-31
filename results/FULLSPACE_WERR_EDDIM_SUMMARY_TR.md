@@ -1,4 +1,4 @@
-# `eddim` Tam-Uzay 65.536 Boyutlu Bant-Ayrık ve 24 Baytlık Örnekleyici Raporu (Halk Dili Özeti)
+# `eddim` Tam-Uzay 65.536 Boyutlu Bant-Ayrık ve 24 Baytlık Örnekleyici Raporu (Türkçe Özet)
 
 **Temel Çalışma:** [`kayuksel/eddim`](https://github.com/kayuksel/eddim) üzerine geliştirilen tam-uzay (`Zero-PCA`) uzantısı  
 **Mühürlü Sonuç Özetleri (SHA-256):**
