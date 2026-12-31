@@ -1,5 +1,29 @@
 # Beyond DDIM: Autonomously Discovered Multi-Feature Update Rules
 
+> **Full-Space 65,536-Dim Extension (`pCwOrM/eddim` Fork of [`kayuksel/eddim`](https://github.com/kayuksel/eddim)):**  
+> This fork preserves the entire upstream `kayuksel/eddim` codebase untouched and adds a **zero-PCA, full-space 65,536-dim (`16 x 64 x 64`) Band-Split Trajectory Steering & Constant-Storage (`24-Byte`) WERR/FNS+OED** extension addressing the Table 1 PCA-256 FID bottleneck.
+>
+> **Sealed Zero-Leakage Results on `FLUX.1-schnell` (`512x512`, `NF4-FP16`, exact 64 blind `evaluate.py` prompts, `seed=777`):**
+> - **2-Step (`50%` fewer steps):** **Constant-Storage `24-Byte` WERR/FNS v2** (`72 B` TMR, `0` learned matrices) beats DDIM across all 5 metrics (`FID 59.09` vs `59.28`, `LPIPS 0.2155` vs `0.2167` `p < 0.001`, `PSNR +0.076 dB`, `SSIM +0.0013`, `FullEV 0.8970` vs `0.8965`). **Track 2 Hybrid FNS+OED Band-Split (`19.7 KB`)** achieves the best 2-step LPIPS (`0.2126`, `-0.0041`, `p < 0.001`, `PSNR +0.181 dB`).
+> - **3-Step (`25%` fewer steps):** **Track 1 Band-Split Trajectory Steering (`30.8 KB`, `3.55 ms/img`)** beats DDIM across all 5 metrics (`FID 38.02` vs `38.13`, `LPIPS 0.1300` vs `0.1377` `-5.6%` `p < 0.001`, `PSNR 23.025 dB` `+0.568 dB`, `SSIM 0.8125` `+0.0142`, `FullEV 0.9404` vs `0.9329`).
+> - **Reports & Figures:** [English Technical Report](results/FULLSPACE_WERR_EDDIM_REPORT.md) | [Turkish Plain-Language Summary](results/FULLSPACE_WERR_EDDIM_SUMMARY_TR.md) | [300 DPI Metrics Figure](results/fullspace_benchmark/fig1_eddim_fullspace_breakthrough.png) | [300 DPI Visual Grid](results/fullspace_benchmark/fig2_flux_visual_comparison_annotated.png)
+> - **Extension Contributors:** Volkan Dagli (`Anadolu University`, `ITouch Systems (Cukurova University Technopark)`), Daghan Dagli (`Toros University`).
+
+![FLUX.1-schnell Full-Space 65,536-Dim Breakthrough](results/fullspace_benchmark/fig1_eddim_fullspace_breakthrough.png)
+
+### Quick Reproduction (Full-Space Extension)
+
+```bash
+python tests/test_fullspace_samplers.py                  # Unit tests (TMR 576/576, Q16.16 parity, AB2, curved flow)
+python scripts/run_flux_fullspace_benchmark.py           # Pass 1: 15-contender zero-leakage FLUX.1-schnell run
+python scripts/run_flux_v2_freqsep_breakthrough.py       # Pass 2: Band-Split OED + Trajectory Steering + 24B v2
+python results/generate_fullspace_figures.py             # Regenerate 300 DPI figures
+```
+
+---
+
+## Upstream `kayuksel/eddim` Documentation
+
 This repository contains the code, pretrained weights, and paper for reproducing
 the experiments in:
 
